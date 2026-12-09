@@ -14,7 +14,7 @@
     event.currentTarget.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
   });
 
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     error.textContent = '';
     if (!emailInput.validity.valid || !emailInput.value.trim()) {
@@ -28,14 +28,35 @@
       return;
     }
 
+    const submitBtn = form.querySelector('.sign-in-btn');
+    if (submitBtn) submitBtn.disabled = true;
+
     try {
+      const response = await fetch('/api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: emailInput.value.trim(),
+          password: passwordInput.value
+        })
+      });
+
+      const data = await response.json();
+      if (!response.ok || !data.authenticated) {
+        error.textContent = data.error || 'Invalid email or password.';
+        return;
+      }
+
       sessionStorage.setItem('offtrackDemoSession', JSON.stringify({
-        email: emailInput.value.trim(),
-        role: roleInput.value
+        email: data.email,
+        fullName: data.fullName || '',
+        role: data.role || roleInput.value
       }));
       window.location.replace('dashboard.html');
-    } catch (storageError) {
-      error.textContent = 'This browser could not start a demo session. Enable session storage and try again.';
+    } catch (networkError) {
+      error.textContent = 'Cannot reach OffTrack server. Start the Java server (java -cp "out:lib/*" offtrack.Main --web) and try again.';
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   });
 })();
