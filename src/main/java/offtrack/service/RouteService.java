@@ -15,5 +15,15 @@ public final class RouteService {
         return (depthFirst ? dfs : bfs).find(map, from, to);
     }
     public Route shortest(String from, String to) { return find(new RouteRequest(from, to), false); }
+    public Route shortestVia(String from, String waypoint, String to) {
+        String start = normalize(from), stop = normalize(waypoint), destination = normalize(to);
+        if (map.getLocation(start) == null) throw new LocationNotFoundException(start);
+        if (map.getLocation(stop) == null) throw new LocationNotFoundException(stop);
+        if (map.getLocation(destination) == null) throw new LocationNotFoundException(destination);
+        if (start.equals(stop) || stop.equals(destination)) {
+            throw new IllegalArgumentException("Waypoint must be different from the start and destination.");
+        }
+        return new BFSRouteFinder().findVia(map, start, stop, destination);
+    }
     private String normalize(String id) { return id == null ? "" : id.trim().toUpperCase(); }
 }
