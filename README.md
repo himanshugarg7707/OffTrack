@@ -170,3 +170,34 @@ All **76 project files** (excluding `README.md` and `.gitignore`) are divided eq
   1. `HttpApiServer` uses `StaticFileHandler` to serve `web/*` assets and `HttpExchangeUtils` / `HttpJsonUtils` to handle CORS and JSON across `/api/status`, `/api/login`, `/api/locations`, `/api/roads`, `/api/summary`, `/api/route`, `/api/closures/*`, `/api/dispatch`, and `/api/dispatches`.
   2. `POST /api/dispatch` invokes `DispatchService.dispatch()`, which creates an `Incident` (ordered by `Priority` / `IncidentPriorityComparator`), calls `RouteService.shortest()` to Neelam Hospital (`F`), generates IDs via `DispatchIdGenerator`, stores `DispatchRecord` + `DispatchReceipt` in `IncidentRepository` / `DispatchRepository`, and persists to `OffTrackDatabase` (`DispatchException` on failure).
   3. `web/app.js` + `web/styles.css` render the Leaflet Esri map, draw road/closure overlays from `web/campus-data.js` + `/api/roads`, animate the ambulance marker along computed routes, and update dispatch/closure tables in real time.
+
+---
+
+## Rubric-Aligned Evaluation & Viva Guide (25 Marks)
+
+### A. Final Project Implementation (15 Marks) & B. Project Demonstration / Viva (10 Marks)
+
+| Partner | Functional Completeness & Integration (7M) | Reliability, Validation & Exceptions (4M) | GitHub, Docs & Modularity (4M) | Viva Demo, Java Concepts & Debugging Decisions (10M) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Himanshu** | MySQL JDBC bootstrap (`OffTrackDatabase`, `DatabaseSeeder`), `DatabaseAuthDao`, `ClosureFileStore`, `OffTrackConsole`, `web/index.html`, `web/login.css` | Try-with-resources on JDBC, SQL transactions (`commit`/`rollback`), `StorageException`, `DuplicateRecordException`, graceful in-memory fallback | 3 spaced commits on `Himanshu` merged to `main`; `sql/schema.sql`, `sql/seed.sql`, JDBC setup docs | **Demo:** Live MySQL login (`dispatcher@chitkara.edu.in`) & CLI mode.<br>**Concepts:** JDBC, File I/O, Generics (`Repository<K, V>`), `LinkedHashMap`.<br>**Fix:** MySQL classpath (`out:lib/mysql-connector-j-8.4.0.jar`) & modularizing `DatabaseSeeder`/`DatabaseAuthDao`. |
+| **Alankrit** | `Main`, `CityMap`, `Location`, `Road`, `Route`, `MapLoader`, `LocationRepository`, `RoadRepository`, `web/login.js`, `web/dashboard-session.js` | `InputValidator` range/empty checks, duplicate/self-loop/cycle guards in `CityMap`/`Road`/`Route`, `LocationNotFoundException`, `RoadNotFoundException` | 3 spaced commits on `Alankrit` merged to `main`; graph model & session flow docs | **Demo:** `Main --web` startup, sessionStorage redirect & location directory.<br>**Concepts:** OOP/Enums (`LocationType`), Collections, Streams (`CityMap.blockedRoadCount()`).<br>**Fix:** Adding `http://localhost:8080/api/login` fallback in `login.js`. |
+| **Diya** | `BFSRouteFinder`, `DFSRouteFinder`, `RouteStrategy`, `RouteService`, `RoadClosureService`, `MapService`, `ETAEstimator`, `web/dashboard.html`, `web/campus-data.js` | `OffTrackException` hierarchy, `NoRouteException` on disconnected paths, `InvalidInputException`, loop-free waypoint checks | 3 spaced commits on `Diya` merged to `main`; extracted `web/campus-data.js` | **Demo:** BFS vs DFS route comparison, closing a road & live rerouting.<br>**Concepts:** Strategy Pattern (`RouteStrategy`), Inheritance (`Ambulance extends EmergencyVehicle`), `Queue`/`Stack`, Lambdas/Streams (`MapService`, `RouteFormatter`).<br>**Fix:** Syncing closures across memory, file store, and MySQL. |
+| **Yuvraj** | `DispatchService`, `DispatchIdGenerator`, `Incident`, `DispatchRecord`, `HttpApiServer`, `StaticFileHandler`, `web/app.js`, `web/styles.css` | CORS headers (`HttpExchangeUtils`), path-traversal guard (`StaticFileHandler`), HTTP `400`/`401`/`405`/`500`/`503` handling, `DispatchException` | 3 spaced commits on `Yuvraj` merged to `main`; extracted `HttpExchangeUtils`, `HttpJsonUtils`, `StaticFileHandler` | **Demo:** Ambulance dispatch to Neelam Hospital (`F`), animated route & dispatch log.<br>**Concepts:** Concurrency (`Executors.newCachedThreadPool()`, `AtomicInteger`), `IncidentPriorityComparator`, `HttpServer`.<br>**Fix:** Switching Leaflet tiles from OSM/CARTO (`403`/API key errors) to Esri World Street Map. |
+
+---
+
+## Core Java Concepts & Design Decisions
+
+- **OOP & Design Patterns:** `RouteStrategy` interface (`BFSRouteFinder`, `DFSRouteFinder`) decouples pathfinding algorithms from `RouteService`; `Ambulance extends EmergencyVehicle`; `Repository<K, V>` implemented by `InMemoryRepository<K, V>`.
+- **Collections & Generics:** `HashMap` / `LinkedHashMap` for graph adjacency and JSON payloads, `ArrayDeque` for BFS, `List` / `Set` for DFS and route steps, and `IncidentPriorityComparator` for priority sorting.
+- **Concurrency:** `HttpApiServer` handles concurrent HTTP requests using `Executors.newCachedThreadPool()`, and `DispatchIdGenerator` uses `AtomicInteger` for thread-safe ID generation (`INC-X`, `DSP-X`).
+- **Lambdas & Streams:** Used in `CityMap.blockedRoadCount()`, `MapService` (sorting/filtering locations), `RoadClosureService.listOpenRoads()`, `MapReportService`, `RouteFormatter`, and `OffTrackConsole`.
+- **Exception Handling:** Custom `OffTrackException` (`RuntimeException`) hierarchy (`LocationNotFoundException`, `RoadNotFoundException`, `NoRouteException`, `DispatchException`, `InvalidInputException`, `StorageException`, `DuplicateRecordException`, `VehicleNotFoundException`) cleanly separates domain errors from HTTP/console presentation.
+- **JDBC & File Persistence:** `OffTrackDatabase` persists users, locations, roads, closures, incidents, and dispatches in MySQL 8+ while falling back to `ClosureFileStore` (`data/closures.txt`) and in-memory repositories if MySQL is not running.
+
+---
+
+## Verification & Known Limitations
+
+- **Build & Runtime Verification:** Compiled cleanly with `javac -cp "lib/mysql-connector-j-8.4.0.jar" -d out $(find src/main/java -name '*.java')`; verified `GET /api/status` (`200 OK`, `"databaseConnected":true`) and `POST /api/login` (`200 OK`, `"authenticated":true`) against MySQL `offtrack_db`.
+- **Limitations:** Campus coordinates and road segments are illustrative demo data around Chitkara University; demo credentials are seeded in plaintext for local academic demonstration; client-side offline simulation is a fallback when the Java backend is stopped.
