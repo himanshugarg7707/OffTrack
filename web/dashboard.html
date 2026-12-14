@@ -198,6 +198,13 @@
               </select>
             </div>
 
+            <div class="form-field-card">
+              <label for="route-via" class="field-label"><span>OPTIONAL WAYPOINT</span></label>
+              <select id="route-via" class="modern-select">
+                <option value="">No waypoint</option>
+              </select>
+            </div>
+
             <input type="hidden" name="algorithm" value="bfs">
             <p class="field-label-sm route-method-note">SHORTEST AVAILABLE PATH · BFS</p>
 
@@ -237,6 +244,11 @@
                   <span class="stat-label">OBSTACLES</span>
                   <strong class="stat-value text-green">Bypassed</strong>
                 </div>
+              </div>
+              <button type="button" id="simulate-route-btn" class="btn-secondary-route">▶ Simulate Ambulance</button>
+              <div class="vehicle-progress" id="vehicle-progress" aria-live="polite">
+                <div class="vehicle-progress-heading"><span class="vehicle-status-dot"></span><span id="vehicle-status-text">Ambulance ready</span><strong id="vehicle-progress-value">0%</strong></div>
+                <progress id="vehicle-progress-bar" max="100" value="0" aria-label="Ambulance route progress"></progress>
               </div>
             </div>
           </div>
@@ -362,6 +374,7 @@
                 <tr>
                   <th scope="col">ROAD</th>
                   <th scope="col">CONNECTION</th>
+                  <th scope="col">GRAPH LENGTH</th>
                   <th scope="col">STATUS</th>
                   <th scope="col">CONTROL</th>
                 </tr>
@@ -483,6 +496,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="dashboard-session.js"></script>
+  <script src="campus-data.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
