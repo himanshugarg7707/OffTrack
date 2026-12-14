@@ -64,20 +64,20 @@ public final class HttpApiServer {
 
     private void registerRoutes() {
         // API routes
-        server.createContext("/api/login", new LoginHandler());
-        server.createContext("/api/status", new StatusHandler());
-        server.createContext("/api/locations", new LocationsHandler());
-        server.createContext("/api/roads", new RoadsHandler());
-        server.createContext("/api/summary", new SummaryHandler());
-        server.createContext("/api/route", new RouteHandler());
-        server.createContext("/api/closures", new ClosuresHandler());
-        server.createContext("/api/closures/close", new CloseRoadHandler());
-        server.createContext("/api/closures/reopen", new ReopenRoadHandler());
-        server.createContext("/api/dispatch", new DispatchHandler());
-        server.createContext("/api/dispatches", new DispatchesHandler());
+        server.createContext(ApiEndpoints.LOGIN, new LoginHandler());
+        server.createContext(ApiEndpoints.STATUS, new StatusHandler());
+        server.createContext(ApiEndpoints.LOCATIONS, new LocationsHandler());
+        server.createContext(ApiEndpoints.ROADS, new RoadsHandler());
+        server.createContext(ApiEndpoints.SUMMARY, new SummaryHandler());
+        server.createContext(ApiEndpoints.ROUTE, new RouteHandler());
+        server.createContext(ApiEndpoints.CLOSURES, new ClosuresHandler());
+        server.createContext(ApiEndpoints.CLOSURES_CLOSE, new CloseRoadHandler());
+        server.createContext(ApiEndpoints.CLOSURES_REOPEN, new ReopenRoadHandler());
+        server.createContext(ApiEndpoints.DISPATCH, new DispatchHandler());
+        server.createContext(ApiEndpoints.DISPATCHES, new DispatchesHandler());
 
         // Static files fallback
-        server.createContext("/", new StaticFileHandler(webRoot));
+        server.createContext(ApiEndpoints.STATIC_ROOT, new StaticFileHandler(webRoot));
     }
 
     public void start() {
