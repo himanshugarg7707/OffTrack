@@ -27,6 +27,20 @@ public final class CityMap {
         for (Road road : roadsFrom(locationId)) if (!road.isBlocked()) next.add(road.otherEnd(locationId));
         return next;
     }
+    public List<Road> roadsFor(Route route) {
+        List<Road> result = new ArrayList<>();
+        List<String> ids = route.getLocationIds();
+        for (int i = 0; i + 1 < ids.size(); i++) {
+            String from = ids.get(i), to = ids.get(i + 1);
+            Road match = null;
+            for (Road road : roadsFrom(from)) {
+                if (road.otherEnd(from).equals(to)) { match = road; break; }
+            }
+            if (match == null) throw new IllegalArgumentException("No road connects " + from + " and " + to + ".");
+            result.add(match);
+        }
+        return Collections.unmodifiableList(result);
+    }
     public int locationCount() { return locations.size(); }
     public int roadCount() { return roads.size(); }
     public long blockedRoadCount() { return roads.values().stream().filter(Road::isBlocked).count(); }

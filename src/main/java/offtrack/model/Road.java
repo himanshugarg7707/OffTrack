@@ -24,5 +24,5 @@ public final class Road {
         if (secondLocationId.equalsIgnoreCase(locationId)) return firstLocationId;
         throw new IllegalArgumentException("Location is not part of road " + id);
     }
-    @Override public String toString() { return id + ": " + firstLocationId + " <-> " + secondLocationId + (blocked ? " [CLOSED]" : " [OPEN]"); }
+    @Override public String toString() { return id + ": " + firstLocationId + " <-> " + secondLocationId + " | length: 1 graph edge | " + (blocked ? "CLOSED" : "OPEN"); }
 }
