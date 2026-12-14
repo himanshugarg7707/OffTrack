@@ -60,10 +60,22 @@ public final class OffTrackConsole {
     }
     private void findRoute(boolean dfs) {
         String from = input.read("Start location ID: "), to = input.read("Destination location ID: ");
-        Route route = routes.find(new RouteRequest(from, to), dfs);
-        System.out.println((dfs ? "DFS route: " : "Shortest BFS route: ") + routeFormatter.format(route, map));
+        Route route;
+        if (!dfs && readYesNo("Add a waypoint? (Yes/No): ")) {
+            String waypoint = input.read("Waypoint location ID: ");
+            route = routes.shortestVia(from, waypoint, to);
+            System.out.println("Shortest BFS route via " + waypoint.trim().toUpperCase() + ": " + routeFormatter.format(route, map));
+        } else {
+            route = routes.find(new RouteRequest(from, to), dfs);
+            System.out.println((dfs ? "DFS route: " : "Shortest BFS route: ") + routeFormatter.format(route, map));
+        }
         RouteSummary summary = routeReports.summarize(route);
-        System.out.println("Road segments: " + route.getRoadSegmentCount() + " | ETA: " + summary.getEta());
+        System.out.println("Graph distance: " + route.getRoadSegmentCount() + " road segments (each shared road counted once) | ETA: " + summary.getEta());
+        System.out.println("Road details:");
+        map.roadsFor(route).forEach(road -> System.out.println("  " + road.getId() + " | "
+                + map.getLocation(road.getFirstLocationId()).getName() + " ↔ "
+                + map.getLocation(road.getSecondLocationId()).getName() + " | 1 graph edge | "
+                + (road.isBlocked() ? "CLOSED" : "OPEN")));
     }
     private void closeRoad() {
         printRoads();
@@ -100,6 +112,14 @@ public final class OffTrackConsole {
             case 1: return Priority.CRITICAL;
             case 2: return Priority.HIGH;
             default: return Priority.NORMAL;
+        }
+    }
+    private boolean readYesNo(String prompt) {
+        while (true) {
+            String answer = input.read(prompt).trim();
+            if (answer.equalsIgnoreCase("yes") || answer.equalsIgnoreCase("y")) return true;
+            if (answer.equalsIgnoreCase("no") || answer.equalsIgnoreCase("n")) return false;
+            System.out.println("Please enter Yes or No.");
         }
     }
     private void showMapSummary() {
