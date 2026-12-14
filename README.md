@@ -99,3 +99,74 @@ The frontend was built adhering to modern web development standards:
 - **Semantic HTML5 & Accessibility**: Landmark regions (`<header>`, `<nav>`, `<main>`, `<section>`, `<footer>`), descriptive labels, keyboard accessible regions (`tabindex="0"` on scrollable wrappers), and single `<h1>` hierarchy.
 - **Native Modal Dialogs**: Standard `<dialog>` element with `.showModal()`, `method="dialog"`, and `::backdrop` styling.
 - **Responsive Container Queries**: Data tables adapt between wide desktop layouts and mobile card views using modern `@container` queries and sticky headers.
+
+---
+
+## Team Work Division & Linked Data Flow (4 Partners — 19 Files Each)
+
+All **76 project files** (excluding `README.md` and `.gitignore`) are divided equally into **19 files per partner**, where each partner owns a complete functional module and its end-to-end data flow.
+
+### 1. Himanshu — Database Persistence, JDBC, Console & Login UI (19 Files)
+- **Owned Task:** MySQL JDBC setup, schema & seed bootstrapping, user authentication DAO, closure/dispatch persistence, console menu driver, and login portal UI.
+- **Files (19):**
+  - `lib/mysql-connector-j-8.4.0.jar`
+  - `sql/schema.sql`, `sql/seed.sql`
+  - `src/main/java/offtrack/db/DatabaseConfig.java`, `DatabaseSeeder.java`, `DatabaseAuthDao.java`, `OffTrackDatabase.java`
+  - `src/main/java/offtrack/util/ClosureFileStore.java`, `OffTrackConfiguration.java`
+  - `src/main/java/offtrack/repository/Repository.java`, `InMemoryRepository.java`, `RoadClosureRepository.java`
+  - `src/main/java/offtrack/exception/StorageException.java`, `DuplicateRecordException.java`
+  - `src/main/java/offtrack/ui/OffTrackConsole.java`, `ConsoleInput.java`, `ConsoleMenu.java`
+  - `web/index.html`, `web/login.css`
+- **Full Linked Data Flow:**
+  1. `web/index.html` + `web/login.css` render the sign-in form and pass credentials (`email`, `password`) to `web/login.js` → `POST /api/login` in `HttpApiServer`.
+  2. `HttpApiServer` calls `OffTrackDatabase.authenticateUser()` → `DatabaseAuthDao.authenticateUser()` → `DatabaseConfig.getConnection()` (via `lib/mysql-connector-j-8.4.0.jar`) to query `users` created by `DatabaseSeeder` / `sql/schema.sql` & `sql/seed.sql`.
+  3. On startup, `OffTrackDatabase.initialize()` connects via `DatabaseConfig.getServerConnection()`, creates `offtrack_db`, runs `DatabaseSeeder.createTables()` and `DatabaseSeeder.seedDefaultData()`, and loads/saves `road_closures` and `dispatch_records` (with `ClosureFileStore` + `RoadClosureRepository` as file/in-memory fallback).
+  4. `OffTrackConsole` (`ConsoleMenu` + `ConsoleInput`) reads `OffTrackConfiguration` and drives the same services in CLI mode.
+
+---
+
+### 2. Alankrit — Campus Graph Models, Map Loader & Session Security (19 Files)
+- **Owned Task:** Core campus graph entities, location/road repositories, Chitkara University coordinate & road network loader, input validation, and browser session authentication flow.
+- **Files (19):**
+  - `src/main/java/offtrack/Main.java`
+  - `src/main/java/offtrack/model/CityMap.java`, `Location.java`, `LocationType.java`, `Road.java`, `RoadClosure.java`, `Route.java`, `PathNode.java`, `MapStatistics.java`, `RouteRequest.java`, `RouteSummary.java`
+  - `src/main/java/offtrack/repository/LocationRepository.java`, `RoadRepository.java`
+  - `src/main/java/offtrack/util/MapLoader.java`, `InputValidator.java`
+  - `src/main/java/offtrack/exception/LocationNotFoundException.java`, `RoadNotFoundException.java`
+  - `web/login.js`, `web/dashboard-session.js`
+- **Full Linked Data Flow:**
+  1. `Main.java` launches either `HttpApiServer` (`--web`) or `OffTrackConsole`.
+  2. `MapLoader.loadCampusSample()` constructs `CityMap` populated with `Location` nodes (`A`–`Y`, typed by `LocationType`) and `Road` edges (`R1`–`R30`) stored in `LocationRepository` and `RoadRepository`.
+  3. Incoming IDs are checked by `InputValidator` (throwing `LocationNotFoundException` or `RoadNotFoundException` if missing); route computations produce `Route`, `PathNode`, `RouteSummary`, and `MapStatistics`.
+  4. On the frontend, `web/login.js` posts credentials to `/api/login`, saves the authenticated user into `sessionStorage` (`offtrackDemoSession`), redirects to `web/dashboard.html`, and `web/dashboard-session.js` guards dashboard access and handles sign-out.
+
+---
+
+### 3. Diya — Pathfinding Engine (BFS/DFS), Road Closures & Dashboard Layout (19 Files)
+- **Owned Task:** Shortest-path and exploratory graph search (`BFS`/`DFS`), live road closure toggling, ETA/route reporting, vehicle models, and the Dashboard HTML + campus map dataset.
+- **Files (19):**
+  - `src/main/java/offtrack/service/RouteStrategy.java`, `BFSRouteFinder.java`, `DFSRouteFinder.java`, `RouteService.java`, `RouteFormatter.java`, `RouteReportService.java`, `ETAEstimator.java`, `MapService.java`, `MapReportService.java`, `RoadClosureService.java`
+  - `src/main/java/offtrack/model/TravelTime.java`, `TrafficEstimate.java`, `Ambulance.java`, `EmergencyVehicle.java`
+  - `src/main/java/offtrack/exception/OffTrackException.java`, `NoRouteException.java`, `InvalidInputException.java`
+  - `web/campus-data.js`, `web/dashboard.html`
+- **Full Linked Data Flow:**
+  1. `MapService` wraps `CityMap` to serve locations, roads, and `MapReportService` statistics; `RoadClosureService` blocks/reopens `Road` edges and syncs state to both `ClosureFileStore` and `OffTrackDatabase`.
+  2. `RouteService` delegates to `RouteStrategy` implementations (`BFSRouteFinder` for shortest open path, `DFSRouteFinder` for alternate path) skipping blocked roads, throwing `NoRouteException` if unreachable.
+  3. `ETAEstimator` computes `TravelTime` / `TrafficEstimate` for `Ambulance` (`EmergencyVehicle`), and `RouteFormatter` / `RouteReportService` format the path output.
+  4. `web/dashboard.html` renders the cockpit layout and loads `web/campus-data.js` (`OFFTRACK_CAMPUS_LOCATIONS`, `OFFTRACK_CAMPUS_ROADS`) as the client map dataset.
+
+---
+
+### 4. Yuvraj — Emergency Dispatch, REST API Server & Interactive Map UI (19 Files)
+- **Owned Task:** Ambulance dispatch workflow, incident priority tracking, embedded Java HTTP REST API server, JSON/CORS/static utilities, and the interactive Leaflet map & dashboard controller.
+- **Files (19):**
+  - `src/main/java/offtrack/model/Incident.java`, `IncidentPriorityComparator.java`, `Priority.java`, `DispatchRecord.java`, `DispatchReceipt.java`, `DispatchStatus.java`
+  - `src/main/java/offtrack/repository/DispatchRepository.java`, `IncidentRepository.java`
+  - `src/main/java/offtrack/exception/DispatchException.java`, `VehicleNotFoundException.java`
+  - `src/main/java/offtrack/service/DispatchService.java`, `DispatchIdGenerator.java`, `DispatchReportFormatter.java`
+  - `src/main/java/offtrack/server/HttpApiServer.java`, `HttpExchangeUtils.java`, `HttpJsonUtils.java`, `StaticFileHandler.java`
+  - `web/app.js`, `web/styles.css`
+- **Full Linked Data Flow:**
+  1. `HttpApiServer` uses `StaticFileHandler` to serve `web/*` assets and `HttpExchangeUtils` / `HttpJsonUtils` to handle CORS and JSON across `/api/status`, `/api/login`, `/api/locations`, `/api/roads`, `/api/summary`, `/api/route`, `/api/closures/*`, `/api/dispatch`, and `/api/dispatches`.
+  2. `POST /api/dispatch` invokes `DispatchService.dispatch()`, which creates an `Incident` (ordered by `Priority` / `IncidentPriorityComparator`), calls `RouteService.shortest()` to Neelam Hospital (`F`), generates IDs via `DispatchIdGenerator`, stores `DispatchRecord` + `DispatchReceipt` in `IncidentRepository` / `DispatchRepository`, and persists to `OffTrackDatabase` (`DispatchException` on failure).
+  3. `web/app.js` + `web/styles.css` render the Leaflet Esri map, draw road/closure overlays from `web/campus-data.js` + `/api/roads`, animate the ambulance marker along computed routes, and update dispatch/closure tables in real time.
