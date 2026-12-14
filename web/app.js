@@ -87,6 +87,7 @@
     routeGeometryRequest: 0,
     closureGeometryRequest: 0,
     routeGeometryPromise: Promise.resolve(null),
+    closedRoadGeometryPromise: Promise.resolve([]),
     activeRouteGeometry: null
   };
 
@@ -110,9 +111,14 @@
     campusMap: document.getElementById('campus-map'),
     roadStatusSummary: document.getElementById('road-status-summary'),
     resetRouteBtn: document.getElementById('reset-route-btn'),
+    simulateRouteBtn: document.getElementById('simulate-route-btn'),
+    vehicleStatusText: document.getElementById('vehicle-status-text'),
+    vehicleProgressValue: document.getElementById('vehicle-progress-value'),
+    vehicleProgressBar: document.getElementById('vehicle-progress-bar'),
     routeForm: document.getElementById('route-form'),
     routeFrom: document.getElementById('route-from'),
     routeTo: document.getElementById('route-to'),
+    routeVia: document.getElementById('route-via'),
     swapLocationsBtn: document.getElementById('swap-locations-btn'),
     routeResultBox: document.getElementById('route-result-box'),
     resPathChips: document.getElementById('res-path-chips'),
@@ -293,20 +299,34 @@
 
   function drawClosedRoads() {
     const closedRoads = state.roads.filter(road => road.blocked);
-    if (!closedRoads.length) return;
     const requestId = state.closureGeometryRequest;
     const locMap = getLocationsMap();
-    Promise.all(closedRoads.map(async road => {
+    state.closedRoadGeometryPromise = Promise.all(closedRoads.map(async road => {
       const from = locMap[road.from], to = locMap[road.to];
-      if (!from || !to) return;
+      if (!from || !to) return null;
       const coords = `${from.lng},${from.lat};${to.lng},${to.lat}`;
       const url = `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false`;
       const route = await fetchOpenStreetMapRoute(url);
-      if (!route || requestId !== state.closureGeometryRequest) return;
+      if (!route) return null;
+      if (requestId !== state.closureGeometryRequest) return null;
+      const pinDistance = mapDistanceMeters([from.lat, from.lng], [to.lat, to.lng]);
+      // A graph edge may stand for a long campus connection rather than one
+      // named physical road. Never paint the router's long detour as the closure.
+      if (pinDistance > 350 || route.distanceMeters > Math.max(400, pinDistance * 2.2)) {
+        [from, to].forEach(location => {
+          L.circleMarker([location.lat, location.lng], {
+            radius: 7, color: '#fff', weight: 2, fillColor: '#ef4444', fillOpacity: 1,
+            interactive: true
+          }).bindTooltip(`Closed graph link ${road.id}: ${escapeHtml(location.name)} endpoint; physical road extent is not mapped`)
+            .addTo(state.roadLayer);
+        });
+        return null;
+      }
       L.polyline(route.points, { color: '#ef4444', weight: 7, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: true })
         .bindTooltip(`Closed road ${road.id}`)
         .addTo(state.roadLayer);
-    }));
+      return route.points;
+    })).then(geometries => geometries.filter(Boolean));
   }
 
   function drawNodes() {
@@ -365,28 +385,54 @@
   // Graph route overlay and dispatch vehicle animation
   // ========================================================
 
-  function usesJunctionPath(path, locationsById) {
-    return path.length === 3 && locationsById[path[1]]?.type === 'JUNCTION';
-  }
-
   function drawActivePath(path) {
     if (!state.map || !path || path.length < 2) return;
     const locMap = getLocationsMap();
-    const locations = path.map(id => locMap[id]).filter(Boolean);
-    const hasClosures = state.roads.some(road => road.blocked);
-    const hasJunctionStop = usesJunctionPath(path, locMap);
-    // Map through actual junctions when BFS selects one; otherwise route directly
-    // between the selected places so unrelated buildings are not forced stops.
-    const routeStops = hasClosures || hasJunctionStop ? locations : [locations[0], locations[locations.length - 1]];
-    const points = routeStops.map(loc => [loc.lat, loc.lng]);
-    if (points.length < 2) return;
+    // Route only through endpoints and an explicitly chosen waypoint. BFS graph
+    // nodes describe connectivity; they are not physical-road waypoints.
+    const via = state.activeRoute.via;
+    const routeIds = via ? [path[0], via, path[path.length - 1]] : [path[0], path[path.length - 1]];
+    const routeStops = routeIds.map(id => locMap[id]).filter(Boolean);
+    if (routeStops.length < 2) return;
 
     const requestId = state.routeGeometryRequest;
     const routeSignature = path.join('|');
-    const coordinatePath = routeStops.map(loc => `${loc.lng},${loc.lat}`).join(';');
-    const url = `https://router.project-osrm.org/route/v1/driving/${coordinatePath}?overview=full&geometries=geojson&steps=false`;
-
-    state.routeGeometryPromise = fetchOpenStreetMapRoute(url).then(route => {
+    state.routeGeometryPromise = Promise.all([
+      state.closedRoadGeometryPromise
+    ]).then(async ([closedGeometries]) => {
+      // Route each leg independently. The campus roads are two-way even where
+      // OSM has a one-way tag, so compare both directions and reverse the
+      // shorter valid geometry when the reverse direction is more direct.
+      const legs = [];
+      for (let i = 0; i < routeStops.length - 1; i += 1) {
+        const leg = await fetchShortestCampusLeg(routeStops[i], routeStops[i + 1], closedGeometries);
+        if (!leg) {
+          legs.length = 0;
+          break;
+        }
+        legs.push(leg);
+      }
+      let route = legs.length === routeStops.length - 1 ? {
+        points: legs.reduce((points, leg, index) => points.concat(index ? leg.points.slice(1) : leg.points), []),
+        distanceMeters: legs.reduce((total, leg) => total + leg.distanceMeters, 0),
+        durationSeconds: legs.reduce((total, leg) => total + leg.durationSeconds, 0)
+      } : null;
+      // If the mapped direct route crosses a simulated closure, fall back to
+      // the BFS path, which contains only open graph edges.
+      if (!route && !state.activeRoute.via && closedGeometries.length && state.activeRoute.graphPath?.length > 2) {
+        const fallbackStops = state.activeRoute.graphPath.map(id => locMap[id]).filter(Boolean);
+        const fallbackLegs = [];
+        for (let i = 0; i < fallbackStops.length - 1; i += 1) {
+          const leg = await fetchShortestCampusLeg(fallbackStops[i], fallbackStops[i + 1], closedGeometries);
+          if (!leg) { fallbackLegs.length = 0; break; }
+          fallbackLegs.push(leg);
+        }
+        if (fallbackLegs.length === fallbackStops.length - 1) route = {
+          points: fallbackLegs.reduce((points, leg, index) => points.concat(index ? leg.points.slice(1) : leg.points), []),
+          distanceMeters: fallbackLegs.reduce((total, leg) => total + leg.distanceMeters, 0),
+          durationSeconds: fallbackLegs.reduce((total, leg) => total + leg.durationSeconds, 0)
+        };
+      }
       if (!route || requestId !== state.routeGeometryRequest || !state.activeRoute || state.activeRoute.path.join('|') !== routeSignature) return null;
       state.activeRouteGeometry = route.points;
       state.routeLayer.clearLayers();
@@ -397,6 +443,74 @@
       el.resEta.textContent = `${Math.max(1, Math.ceil(route.durationSeconds / 60))} min`;
       return route.points;
     }).catch(() => null);
+  }
+
+  async function fetchShortestCampusLeg(from, to, closedGeometries) {
+    const coords = location => `${location.lng},${location.lat}`;
+    const makeUrl = (start, end) => `https://router.project-osrm.org/route/v1/driving/${coords(start)};${coords(end)}?overview=full&geometries=geojson&steps=false&alternatives=3`;
+    const [forward, reverse] = await Promise.all([
+      fetchOpenStreetMapRoutes(makeUrl(from, to)),
+      fetchOpenStreetMapRoutes(makeUrl(to, from))
+    ]);
+    const candidates = [
+      ...forward,
+      ...reverse.map(route => ({ ...route, points: route.points.slice().reverse() }))
+    ];
+    return candidates
+      .filter(candidate => !routeTouchesClosedRoad(candidate.points, closedGeometries))
+      .sort((a, b) => a.distanceMeters - b.distanceMeters)[0] || null;
+  }
+
+  function routeTouchesClosedRoad(routePoints, closedRoads) {
+    if (!closedRoads.length) return false;
+    for (const routePoint of routePoints) {
+      for (const closedRoad of closedRoads) {
+        for (let i = 0; i + 1 < closedRoad.length; i++) {
+          if (distanceToMapSegment(routePoint, closedRoad[i], closedRoad[i + 1]) < 18) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function distanceToMapSegment(point, start, end) {
+    const latScale = 111320;
+    const lngScale = latScale * Math.cos(point[0] * Math.PI / 180);
+    const px = point[1] * lngScale, py = point[0] * latScale;
+    const ax = start[1] * lngScale, ay = start[0] * latScale;
+    const bx = end[1] * lngScale, by = end[0] * latScale;
+    const dx = bx - ax, dy = by - ay;
+    const lengthSquared = dx * dx + dy * dy;
+    const t = lengthSquared ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared)) : 0;
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  }
+
+  function mapDistanceMeters(a, b) {
+    const latScale = 111320;
+    const meanLat = (a[0] + b[0]) * Math.PI / 360;
+    return Math.hypot((a[0] - b[0]) * latScale, (a[1] - b[1]) * latScale * Math.cos(meanLat));
+  }
+
+  async function fetchOpenStreetMapRoutes(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) return [];
+      const data = await response.json();
+      if (data.code !== 'Ok' || !Array.isArray(data.routes)) return [];
+      return data.routes.map(route => ({
+        points: route.geometry?.coordinates
+          ?.filter(pair => Array.isArray(pair) && Number.isFinite(pair[0]) && Number.isFinite(pair[1]))
+          .map(([lng, lat]) => [lat, lng]) || [],
+        distanceMeters: route.distance,
+        durationSeconds: route.duration
+      })).filter(route => route.points.length > 1);
+    } catch (error) {
+      return [];
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async function fetchOpenStreetMapRoute(url) {
@@ -426,10 +540,18 @@
   async function simulateAmbulanceAlongPath(path) {
     if (!state.map || !path || path.length < 2 || state.isAnimating) return;
     state.isAnimating = true;
-    const locMap = getLocationsMap();
+    el.simulateRouteBtn.disabled = true;
+    el.simulateRouteBtn.textContent = 'Ambulance en route…';
+    el.vehicleStatusText.textContent = 'Ambulance en route';
+    el.vehicleProgressBar.value = 0;
+    el.vehicleProgressValue.textContent = '0%';
+    if (state.vehicleMarker) { state.vehicleMarker.remove(); state.vehicleMarker = null; }
     const roadPoints = await state.routeGeometryPromise;
     if (!roadPoints || roadPoints.length < 2) {
       state.isAnimating = false;
+      el.simulateRouteBtn.disabled = false;
+      el.simulateRouteBtn.textContent = '▶ Simulate Ambulance';
+      el.vehicleStatusText.textContent = 'Route unavailable';
       toast('Mapped road route is unavailable. Try again when the map service is online.', 'emergency');
       return;
     }
@@ -441,7 +563,12 @@
     function animateHop() {
       if (segment >= points.length - 1) {
         state.isAnimating = false;
-        toast('Ambulance reached facility destination safely!', 'success');
+        el.simulateRouteBtn.disabled = false;
+        el.simulateRouteBtn.textContent = '▶ Simulate Ambulance';
+        el.vehicleStatusText.textContent = 'Ambulance arrived';
+        el.vehicleProgressBar.value = 100;
+        el.vehicleProgressValue.textContent = '100%';
+        toast('Ambulance reached the selected destination.', 'success');
         setTimeout(() => { if (state.vehicleMarker) state.vehicleMarker.remove(); state.vehicleMarker = null; }, 2200);
         return;
       }
@@ -451,6 +578,9 @@
         const t = Math.min(1, (now - started) / segmentDuration);
         const eased = t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
         state.vehicleMarker.setLatLng([a[0] + (b[0] - a[0]) * eased, a[1] + (b[1] - a[1]) * eased]);
+        const progress = Math.min(99, Math.floor(((segment + t) / (points.length - 1)) * 100));
+        el.vehicleProgressBar.value = progress;
+        el.vehicleProgressValue.textContent = `${progress}%`;
         if (t < 1) requestAnimationFrame(step);
         else { segment++; animateHop(); }
       }
@@ -463,12 +593,18 @@
   // Routing Engine (API + Client Fallback)
   // ========================================================
 
-  async function calculateRoute(from, to, algo = 'bfs') {
+  async function calculateRoute(from, to, algo = 'bfs', via = '') {
     if (!from || !to) return;
+    if (via && (via === from || via === to)) {
+      toast('Waypoint must differ from the origin and destination.', 'emergency');
+      return;
+    }
     toast(`Computing ${algo.toUpperCase()} path...`, 'info');
 
     let resData;
-    if (state.isConnected) {
+    if (via) {
+      resData = localGraphSearchVia(from, via, to);
+    } else if (state.isConnected) {
       try {
         const res = await fetch(`${state.apiBase}/api/route`, {
           method: 'POST',
@@ -485,16 +621,10 @@
 
     if (resData.found) {
       const locMap = getLocationsMap();
-      const hasClosures = state.roads.some(road => road.blocked);
-      const hasJunctionStop = usesJunctionPath(resData.path, locMap);
-      if (!hasClosures && !hasJunctionStop) {
-        // BFS confirms the campus graph is connected; OSRM supplies the actual
-        // shortest mapped road from the selected origin directly to destination.
-        resData.path = [from, to];
-        resData.roadSegments = null;
-        resData.travelTimeMinutes = null;
-      }
+      resData.graphPath = resData.path.slice();
+      if (!via) resData.path = [from, to];
       state.activeRoute = resData;
+      state.activeRoute.via = via || null;
       state.selectedOrigin = from;
       state.selectedDest = to;
 
@@ -607,6 +737,25 @@
     return { found: false, error: 'No route available with the current blocked roads.' };
   }
 
+  function localGraphSearchVia(fromId, viaId, toId) {
+    const firstLeg = localGraphSearch(fromId, viaId, false);
+    if (!firstLeg.found) return { found: false, error: `No open route reaches waypoint ${viaId} from ${fromId}.` };
+    const secondLeg = localGraphSearch(viaId, toId, false);
+    if (!secondLeg.found) return { found: false, error: `No open route connects waypoint ${viaId} to destination ${toId}.` };
+
+    // Keep the user-selected stops concise. The road router computes each
+    // mapped leg, while BFS confirms that both graph legs remain open.
+    return {
+      found: true,
+      path: [fromId, viaId, toId],
+      graphPath: [...firstLeg.path, ...secondLeg.path.slice(1)],
+      roadSegments: firstLeg.roadSegments + secondLeg.roadSegments,
+      travelTimeMinutes: firstLeg.travelTimeMinutes + secondLeg.travelTimeMinutes,
+      algorithm: 'BFS',
+      via: viaId
+    };
+  }
+
   // ========================================================
   // Emergency Ambulance Dispatch
   // ========================================================
@@ -713,7 +862,7 @@
     toast(`Road ${roadId} closed: ${reason}`, 'emergency');
 
     if (state.activeRoute) {
-      calculateRoute(state.selectedOrigin, state.selectedDest, state.activeRoute.algorithm.toLowerCase());
+      calculateRoute(state.selectedOrigin, state.selectedDest, state.activeRoute.algorithm.toLowerCase(), state.activeRoute.via || '');
     }
   }
 
@@ -740,7 +889,7 @@
     toast(`Road ${roadId} reopened for traffic`, 'success');
 
     if (state.activeRoute) {
-      calculateRoute(state.selectedOrigin, state.selectedDest, state.activeRoute.algorithm.toLowerCase());
+      calculateRoute(state.selectedOrigin, state.selectedDest, state.activeRoute.algorithm.toLowerCase(), state.activeRoute.via || '');
     }
   }
 
@@ -751,25 +900,32 @@
   function populateSelects() {
     el.routeFrom.innerHTML = '<option value="">Select origin point...</option>';
     el.routeTo.innerHTML = '<option value="">Select destination point...</option>';
+    el.routeVia.innerHTML = '<option value="">No waypoint</option>';
     el.dispatchLocation.innerHTML = '<option value="">Select incident location...</option>';
 
     state.locations.forEach(l => {
       const o1 = new Option(`${l.id} - ${l.name}`, l.id);
       const o2 = new Option(`${l.id} - ${l.name}`, l.id);
       const o3 = new Option(`${l.id} - ${l.name}`, l.id);
+      const o4 = new Option(`${l.id} - ${l.name}`, l.id);
       el.routeFrom.add(o1);
       el.routeTo.add(o2);
       el.dispatchLocation.add(o3);
+      el.routeVia.add(o4);
     });
   }
 
   function renderRoadsTable() {
     el.roadsTableBody.innerHTML = '';
+    const locations = getLocationsMap();
     state.roads.forEach(road => {
+      const fromName = locations[road.from]?.name || road.from;
+      const toName = locations[road.to]?.name || road.to;
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <th scope="row"><strong class="font-mono">${road.id}</strong></th>
-        <td>${road.from} &harr; ${road.to}</td>
+        <td>${escapeHtml(fromName)} &harr; ${escapeHtml(toName)}</td>
+        <td>1 graph segment</td>
         <td>
           <span class="${road.blocked ? 'status-badge-blocked' : 'status-badge-open'}">
             ${road.blocked ? 'BLOCKED' : 'OPEN'}
@@ -919,11 +1075,16 @@
       const from = el.routeFrom.value;
       const to = el.routeTo.value;
       const algo = 'bfs';
+      const via = el.routeVia.value;
       if (from === to) {
         toast('Origin and destination cannot be identical!', 'emergency');
         return;
       }
-      calculateRoute(from, to, algo);
+      calculateRoute(from, to, algo, via);
+    });
+
+    el.simulateRouteBtn.addEventListener('click', () => {
+      if (state.activeRoute) simulateAmbulanceAlongPath(state.activeRoute.path);
     });
 
     // Swap Locations
@@ -959,6 +1120,7 @@
       el.routeResultBox.classList.add('hidden');
       el.routeFrom.value = '';
       el.routeTo.value = '';
+      el.routeVia.value = '';
       renderMap();
     });
 

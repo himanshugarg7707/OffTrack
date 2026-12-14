@@ -3,6 +3,7 @@ package offtrack.server;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import offtrack.db.OffTrackDatabase;
 import offtrack.model.*;
 import offtrack.repository.IncidentRepository;
 import offtrack.service.*;
@@ -36,17 +37,22 @@ public final class HttpApiServer {
     private final DispatchService dispatchService;
     private final MapReportService mapReportService;
     private final OffTrackConfiguration configuration;
+    private final OffTrackDatabase database;
     private final Path webRoot;
 
     public HttpApiServer(int port) throws IOException {
         this.port = port;
         this.configuration = new OffTrackConfiguration();
+        this.database = new OffTrackDatabase();
+        this.database.initialize();
         this.map = MapLoader.loadCampusSample();
         this.mapService = new MapService(map);
         this.routeService = new RouteService(map);
         this.roadClosureService = new RoadClosureService(map, new ClosureFileStore(configuration.closureDataFile()));
+        this.roadClosureService.attachDatabase(database);
         this.incidentRepository = new IncidentRepository();
         this.dispatchService = new DispatchService(mapService, routeService, configuration.medicalCentreId(), incidentRepository);
+        this.dispatchService.attachDatabase(database);
         this.mapReportService = new MapReportService(mapService, incidentRepository);
         this.webRoot = Paths.get("web").toAbsolutePath().normalize();
 
@@ -58,6 +64,7 @@ public final class HttpApiServer {
 
     private void registerRoutes() {
         // API routes
+        server.createContext("/api/login", new LoginHandler());
         server.createContext("/api/status", new StatusHandler());
         server.createContext("/api/locations", new LocationsHandler());
         server.createContext("/api/roads", new RoadsHandler());
@@ -70,7 +77,7 @@ public final class HttpApiServer {
         server.createContext("/api/dispatches", new DispatchesHandler());
 
         // Static files fallback
-        server.createContext("/", new StaticFileHandler());
+        server.createContext("/", new StaticFileHandler(webRoot));
     }
 
     public void start() {
@@ -110,22 +117,65 @@ public final class HttpApiServer {
     private class StatusHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("status", "ok");
             data.put("application", "OffTrack Emergency Route Navigation");
             data.put("version", "2.0.0");
             data.put("medicalCentreId", configuration.medicalCentreId());
             data.put("mapName", configuration.mapName());
+            data.put("databaseConnected", database.isConnected());
             data.put("timestamp", System.currentTimeMillis());
-            sendJsonResponse(exchange, 200, toJson(data));
+            HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(data));
+        }
+    }
+
+    private class LoginHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (HttpExchangeUtils.handleCors(exchange)) return;
+            if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+                HttpExchangeUtils.sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                return;
+            }
+
+            String body = HttpExchangeUtils.readRequestBody(exchange);
+            Map<String, String> req = HttpJsonUtils.parseSimpleJson(body);
+            String email = req.get("email");
+            String password = req.get("password");
+
+            if (email == null || email.trim().isEmpty() || password == null || password.isEmpty()) {
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"Email and password are required.\"}");
+                return;
+            }
+
+            if (!database.isConnected()) {
+                HttpExchangeUtils.sendJsonResponse(exchange, 503, "{\"error\":\"MySQL database is not connected. Fill DB_USER and DB_PASSWORD in DatabaseConfig.java and restart the server.\"}");
+                return;
+            }
+
+            try {
+                Map<String, String> user = database.authenticateUser(email, password);
+                if (user == null) {
+                    HttpExchangeUtils.sendJsonResponse(exchange, 401, "{\"error\":\"Invalid email or password.\"}");
+                    return;
+                }
+                Map<String, Object> res = new LinkedHashMap<>();
+                res.put("authenticated", true);
+                res.put("email", user.get("email"));
+                res.put("fullName", user.get("fullName"));
+                res.put("role", user.get("role"));
+                HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(res));
+            } catch (Exception e) {
+                HttpExchangeUtils.sendJsonResponse(exchange, 500, "{\"error\":\"Database authentication error: " + HttpJsonUtils.escapeJson(e.getMessage()) + "\"}");
+            }
         }
     }
 
     private class LocationsHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             List<Map<String, Object>> list = new ArrayList<>();
 
             // Rough map positions shared with the Leaflet campus demonstration.
@@ -167,14 +217,14 @@ public final class HttpApiServer {
                 item.put("lng", coordinate[1]);
                 list.add(item);
             }
-            sendJsonResponse(exchange, 200, toJson(list));
+            HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(list));
         }
     }
 
     private class RoadsHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             List<Map<String, Object>> list = new ArrayList<>();
             for (Road road : map.getRoads()) {
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -184,14 +234,14 @@ public final class HttpApiServer {
                 item.put("blocked", road.isBlocked());
                 list.add(item);
             }
-            sendJsonResponse(exchange, 200, toJson(list));
+            HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(list));
         }
     }
 
     private class SummaryHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             MapStatistics stats = mapReportService.statistics();
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("locations", stats.getLocations());
@@ -201,27 +251,27 @@ public final class HttpApiServer {
             data.put("totalDispatches", dispatchService.history().size());
             data.put("medicalCentreId", configuration.medicalCentreId());
             data.put("mapName", configuration.mapName());
-            sendJsonResponse(exchange, 200, toJson(data));
+            HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(data));
         }
     }
 
     private class RouteHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
 
-            String body = readRequestBody(exchange);
-            Map<String, String> req = parseSimpleJson(body);
+            String body = HttpExchangeUtils.readRequestBody(exchange);
+            Map<String, String> req = HttpJsonUtils.parseSimpleJson(body);
             String from = req.get("from");
             String to = req.get("to");
             boolean dfs = "dfs".equalsIgnoreCase(req.get("algorithm"));
 
             if (from == null || to == null || from.trim().isEmpty() || to.trim().isEmpty()) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"Start and destination locations are required.\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"Start and destination locations are required.\"}");
                 return;
             }
 
@@ -236,14 +286,14 @@ public final class HttpApiServer {
                 res.put("roadSegments", route.getRoadSegmentCount());
                 res.put("travelTimeMinutes", route.getRoadSegmentCount() * 2);
                 res.put("formatted", new RouteFormatter().format(route, map));
-                sendJsonResponse(exchange, 200, toJson(res));
+                HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(res));
             } catch (Exception e) {
                 Map<String, Object> res = new LinkedHashMap<>();
                 res.put("found", false);
                 res.put("from", from.toUpperCase());
                 res.put("to", to.toUpperCase());
                 res.put("error", e.getMessage());
-                sendJsonResponse(exchange, 200, toJson(res));
+                HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(res));
             }
         }
     }
@@ -251,7 +301,7 @@ public final class HttpApiServer {
     private class ClosuresHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             List<Map<String, Object>> list = new ArrayList<>();
             for (RoadClosure closure : roadClosureService.listClosures()) {
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -260,26 +310,26 @@ public final class HttpApiServer {
                 item.put("reportedAt", closure.getReportedAt().toString());
                 list.add(item);
             }
-            sendJsonResponse(exchange, 200, toJson(list));
+            HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(list));
         }
     }
 
     private class CloseRoadHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
 
-            String body = readRequestBody(exchange);
-            Map<String, String> req = parseSimpleJson(body);
+            String body = HttpExchangeUtils.readRequestBody(exchange);
+            Map<String, String> req = HttpJsonUtils.parseSimpleJson(body);
             String roadId = req.get("roadId");
             String reason = req.getOrDefault("reason", "Reported obstacle / safety closure");
 
             if (roadId == null || roadId.trim().isEmpty()) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"roadId is required.\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"roadId is required.\"}");
                 return;
             }
 
@@ -290,9 +340,9 @@ public final class HttpApiServer {
                 res.put("roadId", roadId.toUpperCase());
                 res.put("blocked", true);
                 res.put("reason", reason);
-                sendJsonResponse(exchange, 200, toJson(res));
+                HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(res));
             } catch (Exception e) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"" + HttpJsonUtils.escapeJson(e.getMessage()) + "\"}");
             }
         }
     }
@@ -300,18 +350,18 @@ public final class HttpApiServer {
     private class ReopenRoadHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
 
-            String body = readRequestBody(exchange);
-            Map<String, String> req = parseSimpleJson(body);
+            String body = HttpExchangeUtils.readRequestBody(exchange);
+            Map<String, String> req = HttpJsonUtils.parseSimpleJson(body);
             String roadId = req.get("roadId");
 
             if (roadId == null || roadId.trim().isEmpty()) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"roadId is required.\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"roadId is required.\"}");
                 return;
             }
 
@@ -321,9 +371,9 @@ public final class HttpApiServer {
                 res.put("success", true);
                 res.put("roadId", roadId.toUpperCase());
                 res.put("blocked", false);
-                sendJsonResponse(exchange, 200, toJson(res));
+                HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(res));
             } catch (Exception e) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"" + HttpJsonUtils.escapeJson(e.getMessage()) + "\"}");
             }
         }
     }
@@ -331,14 +381,14 @@ public final class HttpApiServer {
     private class DispatchHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-                sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
                 return;
             }
 
-            String body = readRequestBody(exchange);
-            Map<String, String> req = parseSimpleJson(body);
+            String body = HttpExchangeUtils.readRequestBody(exchange);
+            Map<String, String> req = HttpJsonUtils.parseSimpleJson(body);
             String locationId = req.get("locationId");
             String description = req.getOrDefault("description", "Medical Emergency");
             String prioStr = req.getOrDefault("priority", "CRITICAL").toUpperCase();
@@ -350,7 +400,7 @@ public final class HttpApiServer {
             }
 
             if (locationId == null || locationId.trim().isEmpty()) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"locationId is required.\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"locationId is required.\"}");
                 return;
             }
 
@@ -370,9 +420,9 @@ public final class HttpApiServer {
                 res.put("segments", record.getRoute().getRoadSegmentCount());
                 res.put("etaMinutes", record.getEta().getEstimatedMinutes());
                 res.put("etaString", record.getEta().toString());
-                sendJsonResponse(exchange, 200, toJson(res));
+                HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(res));
             } catch (Exception e) {
-                sendJsonResponse(exchange, 400, "{\"error\":\"" + escapeJson(e.getMessage()) + "\"}");
+                HttpExchangeUtils.sendJsonResponse(exchange, 400, "{\"error\":\"" + HttpJsonUtils.escapeJson(e.getMessage()) + "\"}");
             }
         }
     }
@@ -380,7 +430,7 @@ public final class HttpApiServer {
     private class DispatchesHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
+            if (HttpExchangeUtils.handleCors(exchange)) return;
             List<Map<String, Object>> list = new ArrayList<>();
             for (DispatchRecord record : dispatchService.history()) {
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -396,159 +446,7 @@ public final class HttpApiServer {
                 item.put("reportedAt", record.getIncident().getReportedAt().toString());
                 list.add(item);
             }
-            sendJsonResponse(exchange, 200, toJson(list));
+            HttpExchangeUtils.sendJsonResponse(exchange, 200, HttpJsonUtils.toJson(list));
         }
-    }
-
-    private class StaticFileHandler implements HttpHandler {
-        @Override
-        public void handle(HttpExchange exchange) throws IOException {
-            if (handleCors(exchange)) return;
-            URI uri = exchange.getRequestURI();
-            String pathStr = uri.getPath();
-            if (pathStr == null || pathStr.equals("/")) {
-                pathStr = "/index.html";
-            }
-
-            // Sanitize path against directory traversal
-            Path target = webRoot.resolve(pathStr.substring(1)).normalize();
-            if (!target.startsWith(webRoot) || !Files.exists(target) || Files.isDirectory(target)) {
-                // If not found in web/, try index.html
-                target = webRoot.resolve("index.html");
-                if (!Files.exists(target)) {
-                    String err = "<h1>404 Not Found</h1><p>Web UI files not found at: " + webRoot + "</p>";
-                    byte[] bytes = err.getBytes(StandardCharsets.UTF_8);
-                    exchange.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8");
-                    exchange.sendResponseHeaders(404, bytes.length);
-                    try (OutputStream os = exchange.getResponseBody()) { os.write(bytes); }
-                    return;
-                }
-            }
-
-            String contentType = probeContentType(target.getFileName().toString());
-            byte[] fileBytes = Files.readAllBytes(target);
-            exchange.getResponseHeaders().set("Content-Type", contentType);
-            exchange.getResponseHeaders().set("Cache-Control", "no-cache, no-store, must-revalidate");
-            exchange.sendResponseHeaders(200, fileBytes.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(fileBytes);
-            }
-        }
-    }
-
-    // ----------------------------------------------------
-    // Utilities
-    // ----------------------------------------------------
-
-    private boolean handleCors(HttpExchange exchange) throws IOException {
-        exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type, Authorization");
-        if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
-            exchange.sendResponseHeaders(204, -1);
-            return true;
-        }
-        return false;
-    }
-
-    private void sendJsonResponse(HttpExchange exchange, int status, String json) throws IOException {
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
-        exchange.sendResponseHeaders(status, bytes.length);
-        try (OutputStream os = exchange.getResponseBody()) {
-            os.write(bytes);
-        }
-    }
-
-    private String readRequestBody(HttpExchange exchange) throws IOException {
-        try (InputStream is = exchange.getRequestBody();
-             BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            return reader.lines().collect(Collectors.joining("\n"));
-        }
-    }
-
-    private String probeContentType(String filename) {
-        String name = filename.toLowerCase();
-        if (name.endsWith(".html") || name.endsWith(".htm")) return "text/html; charset=UTF-8";
-        if (name.endsWith(".css")) return "text/css; charset=UTF-8";
-        if (name.endsWith(".js") || name.endsWith(".mjs")) return "application/javascript; charset=UTF-8";
-        if (name.endsWith(".json")) return "application/json; charset=UTF-8";
-        if (name.endsWith(".svg")) return "image/svg+xml";
-        if (name.endsWith(".png")) return "image/png";
-        if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
-        if (name.endsWith(".ico")) return "image/x-icon";
-        return "application/octet-stream";
-    }
-
-    @SuppressWarnings("unchecked")
-    private String toJson(Object obj) {
-        if (obj == null) return "null";
-        if (obj instanceof String) return "\"" + escapeJson((String) obj) + "\"";
-        if (obj instanceof Number || obj instanceof Boolean) return obj.toString();
-        if (obj instanceof Map) {
-            Map<?, ?> map = (Map<?, ?>) obj;
-            StringBuilder sb = new StringBuilder("{");
-            boolean first = true;
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (!first) sb.append(",");
-                sb.append("\"").append(escapeJson(String.valueOf(entry.getKey()))).append("\":");
-                sb.append(toJson(entry.getValue()));
-                first = false;
-            }
-            sb.append("}");
-            return sb.toString();
-        }
-        if (obj instanceof Collection) {
-            Collection<?> col = (Collection<?>) obj;
-            StringBuilder sb = new StringBuilder("[");
-            boolean first = true;
-            for (Object item : col) {
-                if (!first) sb.append(",");
-                sb.append(toJson(item));
-                first = false;
-            }
-            sb.append("]");
-            return sb.toString();
-        }
-        return "\"" + escapeJson(obj.toString()) + "\"";
-    }
-
-    private String escapeJson(String s) {
-        if (s == null) return "";
-        return s.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\b", "\\b")
-                .replace("\f", "\\f")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
-    }
-
-    private Map<String, String> parseSimpleJson(String json) {
-        Map<String, String> result = new LinkedHashMap<>();
-        if (json == null || json.trim().isEmpty()) return result;
-        String trimmed = json.trim();
-        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-            trimmed = trimmed.substring(1, trimmed.length() - 1);
-        }
-        // Split by top-level commas
-        String[] pairs = trimmed.split(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)");
-        for (String pair : pairs) {
-            String[] kv = pair.split(":(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)", 2);
-            if (kv.length == 2) {
-                String key = cleanJsonToken(kv[0]);
-                String val = cleanJsonToken(kv[1]);
-                result.put(key, val);
-            }
-        }
-        return result;
-    }
-
-    private String cleanJsonToken(String token) {
-        String t = token.trim();
-        if (t.startsWith("\"") && t.endsWith("\"") && t.length() >= 2) {
-            t = t.substring(1, t.length() - 1);
-        }
-        return t.replace("\\\"", "\"").replace("\\\\", "\\");
     }
 }
