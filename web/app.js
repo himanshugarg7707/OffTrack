@@ -270,9 +270,9 @@
     }
     state.map = L.map(el.campusMap, { zoomControl: false }).setView([30.5163, 76.6601], 18);
     L.control.zoom({ position: 'bottomright' }).addTo(state.map);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    L.tileLayer('https://tile.openstreetmap.de/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · Tiles by <a href="https://www.openstreetmap.de/">OpenStreetMap.de</a>'
     }).addTo(state.map);
     state.roadLayer = L.layerGroup().addTo(state.map);
     state.routeLayer = L.layerGroup().addTo(state.map);

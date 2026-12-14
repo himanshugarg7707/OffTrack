@@ -32,7 +32,10 @@
     if (submitBtn) submitBtn.disabled = true;
 
     try {
-      const response = await fetch('/api/login', {
+      const apiBase = (window.location.protocol.startsWith('http') && window.location.port === '8080')
+        ? ''
+        : 'http://localhost:8080';
+      const response = await fetch(`${apiBase}/api/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
