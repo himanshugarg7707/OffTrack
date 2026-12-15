@@ -115,4 +115,15 @@ public final class DatabaseDispatchDao {
         } catch (SQLException ignored) { }
         return max;
     }
+
+    public static void markCompleted(String dispatchId) {
+        String sql = "UPDATE dispatch_records SET status = 'COMPLETED' WHERE id = ?";
+        try (Connection conn = DatabaseConfig.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, dispatchId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("[JDBC] Failed to mark dispatch " + dispatchId + " completed: " + e.getMessage());
+        }
+    }
 }

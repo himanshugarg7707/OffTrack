@@ -93,4 +93,9 @@ public final class OffTrackDatabase {
         if (!connected) return 1;
         return DatabaseDispatchDao.maxNumericSuffix("incidents", "INC-") + 1;
     }
+
+    public void markDispatchCompleted(String dispatchId) {
+        if (!connected) return;
+        DatabaseDispatchDao.markCompleted(dispatchId);
+    }
 }

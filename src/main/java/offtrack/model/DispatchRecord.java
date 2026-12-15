@@ -6,7 +6,7 @@ public final class DispatchRecord {
     private final EmergencyVehicle vehicle;
     private final Route route;
     private final TravelTime eta;
-    private DispatchStatus status;
+    private volatile DispatchStatus status;
     public DispatchRecord(String id, Incident incident, EmergencyVehicle vehicle, Route route, TravelTime eta) {
         this.id = id; this.incident = incident; this.vehicle = vehicle; this.route = route; this.eta = eta; this.status = DispatchStatus.DISPATCHED;
     }
@@ -16,5 +16,5 @@ public final class DispatchRecord {
     public Route getRoute() { return route; }
     public TravelTime getEta() { return eta; }
     public DispatchStatus getStatus() { return status; }
-    public void complete() { status = DispatchStatus.COMPLETED; }
+    public synchronized void complete() { status = DispatchStatus.COMPLETED; }
 }
